@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Autenticación local (offline)</title>
+<style>
+  :root {
+    --bg: #1a1a1c;
+    --bg-light: #222325;
+    --text: #e6e6e6;
+    --accent: #10a37f;
+    --accent-hover: #18c295;
+    --warn: #ff6666;
+  }
+  body.light {
+    --bg: #f5f5f5;
+    --bg-light: #ffffff;
+    --text: #222;
+    --accent: #0078d4;
+    --accent-hover: #0b93f6;
+    --warn: #c93d3d;
+  }
+
+  * { box-sizing: border-box; transition: background .3s, color .3s; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    max-width: 680px;
+    margin: 3rem auto;
+    padding: 2rem;
+    border-radius: 12px;
+    box-shadow: 0 0 25px #00000055;
+    position: relative;
+  }
+  h2 { color: var(--accent); margin-bottom: .5rem; }
+  p { line-height: 1.5; margin-bottom: 1rem; }
+  label { display:block; margin-top:1rem; font-weight:500; }
+  input {
+    width:100%;
+    padding:.6rem .75rem;
+    font-size:1rem;
+    border-radius:6px;
+    border:1px solid #333;
+    background:var(--bg-light);
+    color:var(--text);
+  }
+  button {
+    padding:.6rem 1rem;
+    font-size:1rem;
+    border:none;
+    border-radius:6px;
+    cursor:pointer;
+    background:var(--accent);
+    color:#fff;
+    font-weight:600;
+    transition:background .2s;
+  }
+  button:hover { background:var(--accent-hover); }
+  .btn-row {
+    display:flex;
+    gap:.5rem;
+    margin-top:.8rem;
+  }
+  .code-box {
+    background:var(--bg-light);
+    padding:1.2rem;
+    border-radius:8px;
+    margin-top:1.5rem;
+    text-align:center;
+  }
+  .code {
+    font-size:2.8rem;
+    font-weight:700;
+    letter-spacing:3px;
+  }
+  .copy-btn {
+    background:transparent;
+    color:var(--accent);
+    font-size:.9rem;
+    border:1px solid var(--accent);
+    padding:.25rem .75rem;
+    border-radius:4px;
+    margin-top:.5rem;
+  }
+  .copy-btn:hover {
+    background:var(--accent);
+    color:#fff;
+  }
+  .ttl {
+    font-size:1rem;
+    margin-top:.5rem;
+  }
+  .warn {
+    color:var(--warn);
+    font-size:.9rem;
+    margin-top:1rem;
+    line-height:1.4;
+  }
+  .theme-toggle {
+    position:absolute;
+    top:1rem;
+    right:1rem;
+    background:transparent;
+    border:1px solid var(--accent);
+    color:var(--accent);
+    padding:.3rem .7rem;
+    border-radius:4px;
+    font-size:.85rem;
+    cursor:pointer;
+  }
+  .theme-toggle:hover {
+    background:var(--accent);
+    color:#fff;
+  }
+</style>
+</head>
+<body class="dark">
+  <button id="themeToggle" class="theme-toggle">🌙 Modo claro</button>
+  <h2>Autenticación local (offline)</h2>
+  <p>Introduce tu <strong>secret key</strong>. La clave no se envía a ningún servidor, todo es de manera local en el dispositivo que lo ejecutes.</p>
+
+  <label>Secret key:</label>
+  <input id="secret" placeholder="Ej. JBSWY3DPEHPK3PXP" />
+
+  <div class="btn-row">
+    <button id="start">Generar</button>
+    <button id="stop">Parar</button>
+  </div>
+
+  <div class="code-box">
+    <div>Código:</div>
+    <div class="code" id="code">— — — — — —</div>
+    <button class="copy-btn" id="copy">Copiar</button>
+    <div class="ttl">Tiempo restante: <span id="ttl">—</span>s</div>
+  </div>
+
+  <div class="warn">
+    ⚠️ ADVERTENCIA: No compartas tu secret. Si no confías en tu equipo o navegador, usa una app de autenticación oficial.
+  </div>
+
+<script>
+function base32toBytes(base32){
+  base32 = base32.replace(/=+$/,'').toUpperCase().replace(/[^A-Z2-7]/g,'');
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits=0,value=0;
+  const output=[];
+  for(let i=0;i<base32.length;i++){
+    const idx=alphabet.indexOf(base32[i]);
+    if(idx===-1)continue;
+    value=(value<<5)|idx;
+    bits+=5;
+    if(bits>=8){
+      output.push((value>>(bits-8))&0xff);
+      bits-=8;
+    }
+  }
+  return new Uint8Array(output);
+}
+function toUint8BigEndian(num){
+  const buf=new ArrayBuffer(8);
+  const view=new DataView(buf);
+  const high=Math.floor(num/0x100000000);
+  const low=num>>>0;
+  view.setUint32(0,high);
+  view.setUint32(4,low);
+  return new Uint8Array(buf);
+}
+async function hmacSha1(keyBytes,messageBytes){
+  const key=await crypto.subtle.importKey('raw',keyBytes,{name:'HMAC',hash:'SHA-1'},false,['sign']);
+  const sig=await crypto.subtle.sign('HMAC',key,messageBytes);
+  return new Uint8Array(sig);
+}
+function hotpFromDigest(digest,digits=6){
+  const offset=digest[digest.length-1]&0xf;
+  const code=((digest[offset]&0x7f)<<24)|
+              ((digest[offset+1]&0xff)<<16)|
+              ((digest[offset+2]&0xff)<<8)|
+              (digest[offset+3]&0xff);
+  return (code%(10**digits)).toString().padStart(digits,'0');
+}
+async function totp(secretBase32,timeStep=30,digits=6,epoch=0){
+  const key=base32toBytes(secretBase32);
+  if(key.length===0)throw new Error('Secret Base32 inválido o vacío.');
+  const now=Math.floor((Date.now()/1000-epoch)/timeStep);
+  const msg=toUint8BigEndian(now);
+  const digest=await hmacSha1(key,msg);
+  return {code:hotpFromDigest(digest,digits),step:timeStep,counter:now};
+}
+
+let timer=null;
+const codeEl=document.getElementById('code');
+const ttlEl=document.getElementById('ttl');
+const secretEl=document.getElementById('secret');
+const copyBtn=document.getElementById('copy');
+const themeToggle=document.getElementById('themeToggle');
+
+async function updateOnce(){
+  try{
+    const secret=secretEl.value.trim();
+    if(!secret){codeEl.textContent='Introduce tu secret';ttlEl.textContent='-';return;}
+    const step=30;
+    const nowSec=Math.floor(Date.now()/1000);
+    const elapsed=nowSec%step;
+    const remaining=step-elapsed;
+    const {code}=await totp(secret,step,6);
+    codeEl.textContent=code;
+    ttlEl.textContent=remaining;
+  }catch(err){
+    codeEl.textContent='Error';
+    ttlEl.textContent='-';
+  }
+}
+
+function start(){
+  stop();
+  updateOnce();
+  timer=setInterval(updateOnce,1000);
+}
+function stop(){
+  if(timer){clearInterval(timer);timer=null;}
+}
+document.getElementById('start').addEventListener('click',start);
+document.getElementById('stop').addEventListener('click',stop);
+
+copyBtn.addEventListener('click',()=>{
+  const text=codeEl.textContent.trim();
+  if(text && text!=='— — — — — —'){
+    navigator.clipboard.writeText(text);
+    copyBtn.textContent='¡Copiado!';
+    setTimeout(()=>copyBtn.textContent='Copiar',1200);
+  }
+});
+
+themeToggle.addEventListener('click',()=>{
+  document.body.classList.toggle('light');
+  const isLight=document.body.classList.contains('light');
+  themeToggle.textContent=isLight?'☀️ Modo oscuro':'🌙 Modo claro';
+});
+</script>
+</body>
+</html>
